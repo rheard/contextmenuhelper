@@ -4,6 +4,8 @@ contextmenuhelper adds a "Python" submenu to the Windows Explorer right-click me
     and lets Python packages add their own commands to it.
 Every plugin's commands land in the same submenu, so the right-click menu doesn't fill up with Python things.
 
+![The Python submenu on a folder, with the folderextract plugin's command](https://github.com/rheard/markdown/blob/main/contextmenuhelper/menu.png?raw=true)
+
 ## Install
 
 ```bash
