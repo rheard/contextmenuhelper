@@ -1,0 +1,132 @@
+from __future__ import annotations
+
+import _winapi  # ruff: ignore[import-private-name] - the way to make a junction without admin rights
+import os
+
+from pathlib import Path
+
+import pytest
+
+from contextmenuhelper import fileops
+from contextmenuhelper.fileops import FileOperation
+from tests.trees import make, tree
+
+def test_move(tmp_path):
+    make(tmp_path, {"a.txt": "a", "sub": {"b.txt": "b"}, "dest": {}})
+    with FileOperation(fileops.NO_UI) as operation:
+        operation.move(tmp_path / "a.txt", tmp_path / "dest")
+        operation.move(tmp_path / "sub", tmp_path / "dest", "renamed")
+        assert operation.queued == 2
+        assert operation.perform()
+
+    assert tree(tmp_path) == {"dest": {"a.txt": "a", "renamed": {"b.txt": "b"}}}
+
+
+def test_copy_rename_and_delete(tmp_path):
+    make(tmp_path, {"a.txt": "a", "b.txt": "b", "c.txt": "c", "dest": {}})
+    with FileOperation(fileops.NO_UI) as operation:
+        operation.copy(tmp_path / "a.txt", tmp_path / "dest")
+        operation.rename(tmp_path / "b.txt", "bee.txt")
+        operation.delete(tmp_path / "c.txt")
+        assert operation.perform()
+
+    assert tree(tmp_path) == {"a.txt": "a", "bee.txt": "b", "dest": {"a.txt": "a"}}
+
+
+def test_the_default_flags_are_accepted(tmp_path):
+    """Explorer's flags, FOFX_ADDUNDORECORD among them, without anything to perform: no dialog appears"""
+    make(tmp_path, {"a.txt": "a"})
+    with FileOperation() as operation:
+        operation.move(tmp_path / "a.txt", tmp_path)
+        assert operation.queued == 1
+
+
+def test_nothing_queued():
+    with FileOperation() as operation:
+        assert operation.perform()
+
+
+def test_a_missing_item(tmp_path):
+    with FileOperation(fileops.NO_UI) as operation, pytest.raises(OSError) as raised:  # ruff: ignore[pytest-raises-too-broad] - see its HRESULT below
+        operation.move(tmp_path / "missing.txt", tmp_path)
+
+    assert raised.value.winerror & 0xFFFFFFFF == 0x80070002  # HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND)
+
+
+def test_outside_the_with_block(tmp_path):
+    with pytest.raises(RuntimeError):
+        FileOperation().move(tmp_path, tmp_path)
+
+
+def test_many_items_into_one_folder(tmp_path):
+    make(tmp_path, {"from": {f"{number}.txt": str(number) for number in range(50)}, "to": {}})
+    with FileOperation(fileops.NO_UI) as operation:
+        for item in sorted((tmp_path / "from").iterdir()):
+            operation.move(item, tmp_path / "to")
+
+        assert operation.perform()
+
+    assert tree(tmp_path) == {"from": {}, "to": {f"{number}.txt": str(number) for number in range(50)}}
+
+
+@pytest.mark.parametrize("name", ["notes.", "notes ", "dir.\\notes.txt"])
+def test_a_name_ending_in_a_dot_or_space_is_refused(tmp_path, name):
+    """Windows drops the dot or space, so the shell would act on "notes" instead: never the one that was meant"""
+    make(tmp_path, {"notes": "keep me"})
+    with FileOperation(fileops.NO_UI) as operation, pytest.raises(OSError, match="ends in a dot or a space"):
+        operation.delete(tmp_path / name)
+
+    assert tree(tmp_path) == {"notes": "keep me"}
+
+
+@pytest.mark.parametrize("name", ["notes.", "notes ", "sub\\notes", ""])
+def test_a_new_name_windows_would_change_is_refused(tmp_path, name):
+    """Windows would drop the dot or the space, and replace "notes" without a word: NO_UI answers every question"""
+    make(tmp_path, {"a.txt": "a", "notes": "keep me", "sub": {}})
+    with FileOperation(fileops.NO_UI) as operation:
+        with pytest.raises(OSError, match="can't use that as a name"):
+            operation.rename(tmp_path / "a.txt", name)
+
+        with pytest.raises(OSError, match="can't use that as a name"):
+            operation.move(tmp_path / "a.txt", tmp_path, name)
+
+    assert tree(tmp_path) == {"a.txt": "a", "notes": "keep me", "sub": {}}
+
+
+def test_a_destination_like_one_already_used_is_still_checked(tmp_path):
+    """Destinations are kept by their absolute path, which loses the dot from "Data.", and would find "Data" """
+    make(tmp_path, {"a.txt": "a", "b.txt": "b", "Data": {}})
+    with FileOperation(fileops.NO_UI) as operation:
+        operation.move(tmp_path / "a.txt", tmp_path / "Data")
+        with pytest.raises(OSError, match="ends in a dot or a space"):
+            operation.move(tmp_path / "b.txt", tmp_path / "Data.")
+
+
+def test_special_folders():
+    downloads = Path.home() / "Downloads"
+    assert fileops.is_special_folder(Path.home())
+    assert fileops.is_special_folder(downloads) == downloads.is_dir()
+    assert fileops.is_special_folder(os.environ["SYSTEMROOT"])
+    assert not fileops.is_special_folder(Path.home() / "Downloads" / "anything")
+
+
+def test_a_folder_holding_a_special_folder_is_special_too(tmp_path):
+    """Like AppData, which holds three known folders, without being one itself"""
+    assert fileops.is_special_folder(Path.home() / "AppData")
+    assert fileops.is_special_folder(Path.home() / "AppData" / "LocalLow")
+    assert fileops.is_special_folder(Path(os.environ["SYSTEMROOT"]) / "System32")
+    assert not fileops.is_special_folder(tmp_path)
+
+
+def test_a_special_folder_reached_through_a_junction_is_still_special(tmp_path):
+    junction = tmp_path / "home"
+    _winapi.CreateJunction(str(Path.home()), str(junction))
+    try:
+        assert fileops.is_special_folder(junction)
+    finally:
+        junction.rmdir()  # The junction, not the folder it leads to
+
+
+@pytest.mark.parametrize(("path", "name"), [(r"C:\Data.\Foo", "Data."), (r"C:\a\.", None), (r"C:\a\..\b", None)])
+def test_unusable_name(path, name):
+    assert fileops.unusable_name(path) == name

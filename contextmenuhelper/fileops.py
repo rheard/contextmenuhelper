@@ -1,0 +1,293 @@
+"""
+Moving, copying, renaming and deleting with Explorer's own copy engine, IFileOperation.
+
+Everything queued on a FileOperation runs together when perform() is called: under one progress dialog, with the same
+    "Replace or Skip" and error dialogs Explorer shows. It talks to COM through ctypes, so it needs nothing beyond
+    Windows itself.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import ctypes
+import errno
+import functools
+import os
+
+from ctypes import POINTER, byref, c_void_p, wintypes
+from pathlib import PureWindowsPath
+from typing import TYPE_CHECKING
+
+from contextmenuhelper._com import GUID, Interface, apartment, co_task_mem_free, ole32, shell32
+
+if TYPE_CHECKING:
+    from typing import Self
+
+# Operation flags, from shellapi.h and shobjidl_core.h
+FOF_SILENT = 0x0004  # No progress dialog
+FOF_NOCONFIRMATION = 0x0010  # Answer every question "Yes to all", which replaces a file on a clash of names
+FOF_ALLOWUNDO = 0x0040  # Keep what Undo needs, and delete to the Recycle Bin
+FOF_NOCONFIRMMKDIR = 0x0200  # Make any folder that's needed without asking
+FOF_NOERRORUI = 0x0400  # No error dialogs
+FOFX_ADDUNDORECORD = 0x20000000  # Add an undo record for the operation, for Explorer's Undo (Ctrl+Z) to use
+
+#: What Explorer does: progress, questions and errors all shown, with an undo record
+DEFAULT_FLAGS = FOF_ALLOWUNDO | FOF_NOCONFIRMMKDIR | FOFX_ADDUNDORECORD
+
+#: No dialogs at all, for tests and scripts. Every question is answered "yes", so a clash of names replaces the file
+NO_UI = FOF_SILENT | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_NOCONFIRMMKDIR
+
+# What PerformOperations fails with when the user cancels: HRESULT_FROM_WIN32(ERROR_CANCELLED) and
+#   COPYENGINE_E_USER_CANCELLED
+_CANCELLED = frozenset({0x800704C7, 0x80270000})
+
+# Indexes into IFileOperation's vtable, in the order shobjidl_core.h declares its methods, after IUnknown's three
+_SET_OPERATION_FLAGS = 5
+_RENAME_ITEM = 12
+_MOVE_ITEM = 14
+_COPY_ITEM = 16
+_DELETE_ITEM = 18
+_PERFORM_OPERATIONS = 21
+_GET_ANY_OPERATIONS_ABORTED = 22
+
+# IKnownFolderManager::GetFolderIds, after IUnknown's three, FolderIdFromCsidl and FolderIdToCsidl
+_GET_FOLDER_IDS = 5
+_KF_FLAG_DONT_VERIFY = 0x4000  # Where a known folder belongs, without going to look for it there
+
+# What Windows won't have in a name, beyond a dot or a space at the end of it
+_NOT_IN_NAMES = frozenset('<>:"/\\|?*').union(map(chr, range(32)))
+
+_CLSCTX_ALL = 0x17
+_CLSID_FILE_OPERATION = GUID.parse("3ad05575-8857-4850-9277-11b85bdb8e09")
+_IID_IFILE_OPERATION = GUID.parse("947aab5f-0a5c-4c13-b4d6-4bf7836fc9f8")
+_IID_ISHELL_ITEM = GUID.parse("43826d1e-e718-42ee-bc55-a1e261c37bfe")
+_CLSID_KNOWN_FOLDER_MANAGER = GUID.parse("4df0c730-df9d-4ae3-9153-aa6b82e9795a")
+_IID_IKNOWN_FOLDER_MANAGER = GUID.parse("8be2d872-86aa-4d47-b776-32cca40c7018")
+
+ole32.CoCreateInstance.argtypes = (POINTER(GUID), c_void_p, wintypes.DWORD, POINTER(GUID), POINTER(c_void_p))
+shell32.SHCreateItemFromParsingName.argtypes = (wintypes.LPCWSTR, c_void_p, POINTER(GUID), POINTER(c_void_p))
+shell32.SHGetKnownFolderPath.argtypes = (POINTER(GUID), wintypes.DWORD, wintypes.HANDLE, POINTER(wintypes.LPWSTR))
+
+
+def is_special_folder(path: str | os.PathLike[str]) -> bool:
+    r"""
+    Whether a folder is one of Windows' own, or holds one, so that no command should empty it out or remove it.
+
+    Windows' own are its known folders: the user's profile and what's in it, like Desktop, Documents, Downloads and
+        AppData's folders, wherever they've been moved to, C:\Users and Public, the Windows folder, Program Files,
+        ProgramData, and any an app has registered. A folder holding one counts too, like AppData itself, or a D:\Data
+        that Documents was moved into. A folder is looked for where it really is, so reaching it by its 8.3 short name,
+        or through a junction or a subst drive, doesn't hide it.
+
+    Returns:
+        Whether the folder is, or holds, one of Windows' known folders.
+    """
+    # Not abspath() alone, which takes the path at its word
+    folders = {os.path.normcase(os.path.abspath(path)), os.path.normcase(os.path.realpath(path))}  # ruff: ignore[os-path-abspath]
+    return any(
+        known == folder or known.startswith(folder.rstrip(os.sep) + os.sep)
+        for folder in folders
+        for known in _known_folders()
+    )
+
+
+def unusable_name(path: str | os.PathLike[str]) -> str | None:
+    r"""
+    Find a name in a path that ends in a dot or a space, which Windows can't work with.
+
+    Windows drops a dot or a space from the end of every name in a path, so it would quietly work on whatever has the
+        name without them instead: delete "notes." and it deletes "notes", or empty "Data.\Foo" and it empties
+        "Data\Foo". A name like that can still turn up, from WSL, or from a share on a Linux or Mac server.
+
+    Returns:
+        The first such name, or None if the path hasn't got one.
+    """
+    pure = PureWindowsPath(path)
+    names = (part for part in pure.parts if part not in {pure.anchor, ".."})  # pathlib has already dropped any "."
+    return next((name for name in names if name.endswith((".", " "))), None)
+
+
+@functools.cache
+def _known_folders() -> frozenset[str]:
+    """Where each of Windows' known folders is, for this user on this machine, that's a folder on disk at all"""
+    folders = set()
+    with apartment(), Interface() as manager:
+        ole32.CoCreateInstance(
+            byref(_CLSID_KNOWN_FOLDER_MANAGER),
+            None,
+            _CLSCTX_ALL,
+            byref(_IID_IKNOWN_FOLDER_MANAGER),
+            byref(manager.pointer),
+        )
+        ids, count = POINTER(GUID)(), wintypes.UINT()
+        manager.call(_GET_FOLDER_IDS, (POINTER(POINTER(GUID)), POINTER(wintypes.UINT)), byref(ids), byref(count))
+        try:
+            for index in range(count.value):
+                path = wintypes.LPWSTR()
+                try:
+                    shell32.SHGetKnownFolderPath(byref(ids[index]), _KF_FLAG_DONT_VERIFY, None, byref(path))
+                except OSError:  # One that's only virtual, like Control Panel
+                    continue
+                else:
+                    folders.add(os.path.normcase(path.value))
+                finally:
+                    co_task_mem_free(ctypes.cast(path, c_void_p))
+        finally:
+            co_task_mem_free(ctypes.cast(ids, c_void_p))
+
+    return frozenset(folders)
+
+
+def _usable(path: str | os.PathLike[str]) -> None:
+    """Raise OSError if a name in a path ends in a dot or a space, as unusable_name() explains"""
+    name = unusable_name(path)
+    if name:
+        message = f'Windows can\'t work with a name that ends in a dot or a space, like "{name}"'
+        raise OSError(errno.EINVAL, message, os.fspath(path))
+
+
+def _new_name(name: str | None) -> str | None:
+    """A new name for an item, checked: one Windows would change, or refuse, raises OSError"""
+    if name is not None and (not name or name.endswith((".", " ")) or not _NOT_IN_NAMES.isdisjoint(name)):
+        raise OSError(errno.EINVAL, "Windows can't use that as a name, or would change it", name)
+
+    return name
+
+
+def _shell_item(path: str | os.PathLike[str]) -> Interface:
+    """
+    An IShellItem for a path.
+
+    Returns:
+        The item, for the caller to release.
+    """
+    _usable(path)
+    item = Interface()
+    path = os.path.abspath(path)  # ruff: ignore[os-path-abspath] - resolve() would swap a link for its target
+    shell32.SHCreateItemFromParsingName(path, None, byref(_IID_ISHELL_ITEM), byref(item.pointer))
+    return item
+
+
+class FileOperation:
+    """
+    A batch of operations for Explorer's copy engine.
+
+    Queue operations with move(), copy(), rename() and delete(), then run them all with perform(). Use it as a context
+        manager, on one thread: COM is set up for that thread on the way in, and taken down on the way out.
+    """
+
+    __slots__ = ("_exit", "_folders", "_operation", "flags", "queued")
+
+    def __init__(self, flags: int = DEFAULT_FLAGS) -> None:
+        """
+        Start an empty batch.
+
+        Args:
+            flags: The operation flags, which decide what dialogs are shown and what Undo can take back.
+        """
+        self.flags = flags
+        self.queued = 0
+        self._operation: Interface | None = None
+        self._folders: dict[str, Interface] = {}  # Destination folders, which are often the same for every item
+        self._exit = contextlib.ExitStack()
+
+    def __enter__(self) -> Self:
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(apartment())
+            operation = stack.enter_context(Interface())
+            ole32.CoCreateInstance(
+                byref(_CLSID_FILE_OPERATION), None, _CLSCTX_ALL, byref(_IID_IFILE_OPERATION), byref(operation.pointer),
+            )
+            operation.call(_SET_OPERATION_FLAGS, (wintypes.DWORD,), self.flags)
+            self._operation = operation
+            self._exit = stack.pop_all()
+
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        self._operation = None
+        self._folders.clear()
+        self._exit.close()
+
+    def move(self, item: str | os.PathLike[str], folder: str | os.PathLike[str], name: str | None = None) -> None:
+        """Queue moving item into folder, under a new name if one is given"""
+        self._queue_transfer(_MOVE_ITEM, item, folder, name)
+
+    def copy(self, item: str | os.PathLike[str], folder: str | os.PathLike[str], name: str | None = None) -> None:
+        """Queue copying item into folder, under a new name if one is given"""
+        self._queue_transfer(_COPY_ITEM, item, folder, name)
+
+    def rename(self, item: str | os.PathLike[str], name: str) -> None:
+        """Queue giving item a new name, in the same folder"""
+        name = _new_name(name)
+        with _shell_item(item) as shell_item:
+            self._interface().call(_RENAME_ITEM, (c_void_p, wintypes.LPCWSTR, c_void_p), shell_item.pointer, name, None)
+
+        self.queued += 1
+
+    def delete(self, item: str | os.PathLike[str]) -> None:
+        """Queue deleting item: to the Recycle Bin, unless FOF_ALLOWUNDO is left out of the flags"""
+        with _shell_item(item) as shell_item:
+            self._interface().call(_DELETE_ITEM, (c_void_p, c_void_p), shell_item.pointer, None)
+
+        self.queued += 1
+
+    def perform(self) -> bool:
+        """
+        Run everything queued so far, with whatever dialogs the flags allow.
+
+        Returns:
+            False if the user cancelled, or Windows stopped anything before it finished.
+
+        Raises:
+            OSError: If the copy engine failed outright.
+        """
+        if not self.queued:
+            return True
+
+        operation = self._interface()
+        self.queued = 0
+        try:
+            operation.call(_PERFORM_OPERATIONS, ())
+        except OSError as exc:
+            if exc.winerror is not None and (exc.winerror & 0xFFFFFFFF) in _CANCELLED:
+                return False
+
+            raise
+
+        aborted = wintypes.BOOL()
+        operation.call(_GET_ANY_OPERATIONS_ABORTED, (POINTER(wintypes.BOOL),), byref(aborted))
+        return not aborted.value
+
+    def _interface(self) -> Interface:
+        if self._operation is None:
+            raise RuntimeError("A FileOperation only works inside its with block")
+
+        return self._operation
+
+    def _folder(self, folder: str | os.PathLike[str]) -> Interface:
+        """The IShellItem for a destination folder, made once for however many items go there"""
+        _usable(folder)  # Before looking in the cache, where "Data." would find "Data"
+        key = os.path.normcase(os.path.abspath(folder))  # ruff: ignore[os-path-abspath] - not a link's target
+        if key not in self._folders:
+            self._folders[key] = self._exit.enter_context(_shell_item(folder))
+
+        return self._folders[key]
+
+    def _queue_transfer(
+        self, method: int, item: str | os.PathLike[str], folder: str | os.PathLike[str], name: str | None,
+    ) -> None:
+        operation = self._interface()
+        name = _new_name(name)
+        destination = self._folder(folder)
+        with _shell_item(item) as shell_item:
+            operation.call(
+                method,
+                (c_void_p, c_void_p, wintypes.LPCWSTR, c_void_p),
+                shell_item.pointer,
+                destination.pointer,
+                name,
+                None,
+            )
+
+        self.queued += 1
