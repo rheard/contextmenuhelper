@@ -141,13 +141,3 @@ Once it's installed, `python -m contextmenuhelper run tidy.flatten SOME_FOLDER` 
     so you get its progress bar and its "Replace or Skip" prompts for free.
     `fileops.is_special_folder()` says whether a folder is one of Windows' own, like Documents or AppData, or holds one.
  * Depend on the versions of contextmenuhelper you've tried, as in `dependencies = ["contextmenuhelper>=0.1.0,<0.2"]`.
-
-## Development
-
-```bash
-uv venv
-.venv\Scripts\activate
-uv pip install -e .[test]
-python -m pytest
-python -m ruff check .
-```
