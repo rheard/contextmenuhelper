@@ -15,6 +15,7 @@ The contextmenuhelper command.
 
 from __future__ import annotations
 
+import io
 import os
 import sys
 
@@ -61,6 +62,11 @@ def main(argv: list[str] | None = None) -> int:
             return _run(command, paths)
 
     args = _parser().parse_args(argv)
+    if isinstance(sys.stdout, io.TextIOWrapper):
+        # A redirected or piped stdout is in a code page with no room for some of what a menu can hold, like "→", and
+        #   printing that would raise an error
+        sys.stdout.reconfigure(errors="replace")
+
     return args.handler(args)
 
 
@@ -206,10 +212,6 @@ def _preview(args: argparse.Namespace) -> int:
     except ValueError as exc:
         print(exc)
         return 1
-
-    if sys.stdout is not None:
-        # Other programs' items can hold characters a redirected stdout's code page has no room for
-        sys.stdout.reconfigure(errors="replace")  # type: ignore[union-attr] - it's a TextIOWrapper
 
     if not args.all:
         lines = tuple(line for line in lines if line.text == menu.TITLE)

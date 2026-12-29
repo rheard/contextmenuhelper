@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import json
 import subprocess
 import sys
@@ -60,6 +61,19 @@ RECORDER = """
             raise RuntimeError("it broke")
 
     menu = [Record, Folders, Pictures, Background, Drives, Refuse, Crash]
+"""
+
+
+ARROW = """
+    from contextmenuhelper import Command
+
+    class Convert(Command):
+        title = "PNG → JPG"
+
+        def run(self, paths):
+            pass
+
+    menu = Convert
 """
 
 
@@ -261,6 +275,19 @@ def test_a_menu_that_runs_another_python(monkeypatch, capsys):
 
     assert main(["register"]) == 0
     assert f"Until now, they ran {elsewhere}" in capsys.readouterr().out
+
+
+@pytest.mark.usefixtures("classes")
+@pytest.mark.parametrize("action", ["register", "status"])
+def test_a_title_the_output_has_no_room_for(install, monkeypatch, action):
+    """Redirected or piped, stdout is in the old Windows code page, which has no arrow"""
+    install("arrow", ARROW)
+    monkeypatch.setattr(cli, "_try_out", lambda _menus: [])
+    redirected = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
+    monkeypatch.setattr(sys, "stdout", redirected)
+    main([action])
+    redirected.flush()
+    assert "PNG ? JPG" in redirected.buffer.getvalue().decode("cp1252")
 
 
 def test_a_shift_only_command_is_marked(capsys):
