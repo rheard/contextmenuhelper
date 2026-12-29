@@ -143,6 +143,6 @@ Once it's installed, `python -m contextmenuhelper run tidy.flatten SOME_FOLDER` 
  * `run()` can open windows of its own, to ask the user something or to show how it went:
     a message box through ctypes, or tkinter or Qt for anything more.
  * `contextmenuhelper.fileops.FileOperation` moves, copies, renames and deletes using Explorer's own copy engine,
-    so you get its progress bar and its "Replace or Skip" prompts for free.
+    so you get its progress bar, its "Replace or Skip" prompts, and one Ctrl+Z to undo all of it, for free.
     `fileops.is_special_folder()` says whether a folder is one of Windows' own, like Documents or AppData, or holds one.
  * Depend on the versions of contextmenuhelper you've tried, as in `dependencies = ["contextmenuhelper>=0.1.0,<0.2"]`.

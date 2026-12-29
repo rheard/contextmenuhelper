@@ -1,8 +1,8 @@
 """
 The bits of COM contextmenuhelper uses, through ctypes.
 
-That's GUIDs, calling an interface's methods by their place in its vtable, and setting COM up for a thread, which is
-    enough to drive the shell's objects without pywin32 or comtypes.
+That's GUIDs, calling an interface's methods by their place in its vtable, having Windows call Python's the same way,
+    and setting COM up for a thread, which is enough to drive the shell's objects without pywin32 or comtypes.
 """
 
 from __future__ import annotations
@@ -15,12 +15,14 @@ from ctypes import POINTER, WINFUNCTYPE, byref, c_void_p, wintypes
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from collections.abc import Generator
+    from collections.abc import Callable, Generator
     from typing import Self
 
 # IUnknown's methods come first in every vtable: QueryInterface, AddRef, Release
 _QUERY_INTERFACE = 0
 _RELEASE = 2
+
+_E_NOINTERFACE = 0x80004002
 
 _COINIT_APARTMENTTHREADED = 0x2  # The shell's objects want a single-threaded apartment
 _COINIT_DISABLE_OLE1DDE = 0x4
@@ -53,6 +55,9 @@ class GUID(ctypes.Structure):
     def parse(cls, text: str) -> GUID:
         """A GUID from its usual text form"""
         return cls.from_buffer_copy(uuid.UUID(text).bytes_le)
+
+
+_IID_IUNKNOWN = GUID.parse("00000000-0000-0000-c000-000000000046")
 
 
 class Interface:
@@ -95,6 +100,42 @@ class Interface:
 
     def __exit__(self, *exc_info: object) -> None:
         self.release()
+
+
+class Implementation:
+    """
+    A COM object with its methods in Python, for Windows to call: the other way around from Interface.
+
+    It doesn't count the references to it, so it has to be kept for as long as Windows has one.
+    """
+
+    __slots__ = ("_methods", "_object", "_vtable", "pointer")
+
+    def __init__(self, iid: GUID, *methods: tuple[tuple[Any, ...], Callable[..., int]]) -> None:
+        """
+        Make the object.
+
+        Args:
+            iid: The interface it implements.
+            methods: The interface's own methods, in the order of its vtable. Each is its argument types, and a function
+                that's called with the object's address and the arguments, and returns an HRESULT.
+        """
+        known = {bytes(_IID_IUNKNOWN), bytes(iid)}
+
+        def query_interface(this: int, wanted: ctypes._Pointer[GUID], found: ctypes._Pointer[c_void_p]) -> int:
+            found[0] = this if bytes(wanted.contents) in known else None
+            return 0 if found[0] else _E_NOINTERFACE
+
+        def count_reference(_this: int) -> int:
+            return 1
+
+        iunknown = (((POINTER(GUID), POINTER(c_void_p)), query_interface), ((), count_reference), ((), count_reference))
+        self._methods = [
+            WINFUNCTYPE(wintypes.DWORD, c_void_p, *argtypes)(method) for argtypes, method in (*iunknown, *methods)
+        ]
+        self._vtable = (c_void_p * len(self._methods))(*(ctypes.cast(method, c_void_p) for method in self._methods))
+        self._object = c_void_p(ctypes.addressof(self._vtable))
+        self.pointer = c_void_p(ctypes.addressof(self._object))
 
 
 @contextlib.contextmanager

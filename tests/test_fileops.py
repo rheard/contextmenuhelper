@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import _winapi  # ruff: ignore[import-private-name] - the way to make a junction without admin rights
 import os
+import stat
 
 from pathlib import Path
 
@@ -74,7 +75,9 @@ def test_a_folder_is_only_looked_up_once_for_all_the_items_in_it(tmp_path, monke
     make(tmp_path, {"from": {f"{number}.txt": str(number) for number in range(50)}, "to": {}})
     looked_up = []
     shell_item = fileops._shell_item
-    monkeypatch.setattr(fileops, "_shell_item", lambda path: looked_up.append(Path(path).name) or shell_item(path))
+    monkeypatch.setattr(
+        fileops, "_shell_item", lambda path, *context: looked_up.append(Path(path).name) or shell_item(path, *context),
+    )
     with FileOperation(fileops.NO_UI) as operation:
         for item in (tmp_path / "from").iterdir():
             operation.move(item, tmp_path / "to")
@@ -82,6 +85,91 @@ def test_a_folder_is_only_looked_up_once_for_all_the_items_in_it(tmp_path, monke
         assert operation.queued == 50
 
     assert sorted(looked_up) == ["from", "to"]
+
+
+def test_everything_is_given_by_the_path_it_has_now(tmp_path):
+    """Foo has to step aside for the Foo in it here, so by the time what's in it moves, it's at another path"""
+    make(tmp_path, {
+        "Foo": {"Foo": {"inner.txt": "i"}, "a.txt": "a", "sub": {"b.txt": "b"}, "deep": {"er": {"c.txt": "c"}}},
+        "sub": {"already.txt": "there"},
+    })
+    foo = tmp_path / "Foo"
+    with FileOperation(fileops.NO_UI) as operation:
+        operation.move(foo, tmp_path, "Foo (extracting)")
+        for item in (foo / "Foo", foo / "a.txt", foo / "sub", foo / "deep" / "er" / "c.txt"):
+            operation.move(item, tmp_path)
+
+        assert operation.perform()
+
+    assert tree(tmp_path) == {
+        "Foo": {"inner.txt": "i"},
+        "Foo (extracting)": {"deep": {"er": {}}},
+        "a.txt": "a",
+        "sub": {"already.txt": "there", "b.txt": "b"},
+        "c.txt": "c",
+    }
+
+
+def test_an_item_can_be_queued_more_than_once(tmp_path):
+    make(tmp_path, {"a.txt": "a", "b.txt": "b", "dest": {}})
+    with FileOperation(fileops.NO_UI) as operation:
+        operation.rename(tmp_path / "a.txt", "one.txt")
+        operation.move(tmp_path / "a.txt", tmp_path / "dest")
+        operation.rename(tmp_path / "a.txt", "two.txt")
+        operation.rename(tmp_path / "b.txt", "a.txt")  # Whose name is free by then
+        assert operation.perform()
+
+    assert tree(tmp_path) == {"a.txt": "b", "dest": {"two.txt": "a"}}
+
+
+def test_a_destination_is_given_by_the_path_it_has_now_too(tmp_path):
+    make(tmp_path, {"a.txt": "a", "b.txt": "b", "dest": {"in": {}}})
+    with FileOperation(fileops.NO_UI) as operation:
+        operation.move(tmp_path / "a.txt", tmp_path / "dest")
+        operation.rename(tmp_path / "dest", "new")
+        operation.copy(tmp_path / "b.txt", tmp_path / "dest" / "in")
+        operation.move(tmp_path / "b.txt", tmp_path / "dest")
+        assert operation.perform()
+
+    assert tree(tmp_path) == {"new": {"a.txt": "a", "b.txt": "b", "in": {"b.txt": "b"}}}
+
+
+def test_once_performed_everything_has_its_new_path(tmp_path):
+    make(tmp_path, {"a.txt": "a", "dest": {}})
+    with FileOperation(fileops.NO_UI) as operation:
+        operation.rename(tmp_path / "a.txt", "b.txt")
+        assert operation.perform()
+
+        with pytest.raises(FileNotFoundError):
+            operation.move(tmp_path / "a.txt", tmp_path / "dest")
+
+    assert tree(tmp_path) == {"b.txt": "a", "dest": {}}
+
+
+def test_something_missing_from_a_folder_that_will_have_moved(tmp_path):
+    make(tmp_path, {"Foo": {"a.txt": "a"}})
+    with FileOperation(fileops.NO_UI) as operation:
+        operation.rename(tmp_path / "Foo", "Bar")
+        with pytest.raises(FileNotFoundError):
+            operation.move(tmp_path / "Foo" / "missing.txt", tmp_path)
+
+        with pytest.raises(FileNotFoundError):
+            operation.move(tmp_path / "Bar" / "a.txt", tmp_path)  # Which isn't its path yet
+
+
+def test_attributes_come_along_from_a_folder_that_will_have_moved(tmp_path):
+    """Explorer marks a folder it has customized read-only, and merging it into another has to mark that one too"""
+    make(tmp_path, {"Foo": {"fancy": {"desktop.ini": "x"}}, "fancy": {"a.txt": "a"}})
+    fancy = tmp_path / "Foo" / "fancy"
+    fancy.chmod(stat.S_IREAD)
+    with FileOperation(fileops.NO_UI) as operation:
+        operation.move(tmp_path / "Foo", tmp_path, "Bar")
+        operation.move(fancy, tmp_path)
+        assert operation.perform()
+
+    assert tree(tmp_path) == {"Bar": {}, "fancy": {"a.txt": "a", "desktop.ini": "x"}}
+    assert (tmp_path / "fancy").stat().st_file_attributes & stat.FILE_ATTRIBUTE_READONLY
+    (tmp_path / "fancy").chmod(stat.S_IWRITE)  # Or pytest couldn't delete it
 
 
 @pytest.mark.parametrize("name", ["notes.", "notes ", "dir.\\notes.txt"])
