@@ -3,6 +3,9 @@ from __future__ import annotations
 import subprocess
 import sys
 
+from itertools import islice
+from pathlib import Path
+
 import pytest
 
 from contextmenuhelper.preview import SEPARATOR, Line, context_menu, render
@@ -42,6 +45,24 @@ def test_the_items_have_to_share_a_folder(tmp_path):
     (tmp_path / "b" / "c").mkdir(parents=True)
     with pytest.raises(ValueError, match="same folder"):
         context_menu([tmp_path / "a", tmp_path / "b" / "c"])
+
+
+# The first two there are, without asking after the rest, since a network drive that's away takes seconds to say so
+LETTERS = (Path(f"{letter}:\\") for letter in "CDEFGHIJKLMNOPQRSTUVWXYZAB")
+DRIVES = list(islice((drive for drive in LETTERS if drive.is_dir()), 2))
+
+
+@pytest.mark.skipif(len(DRIVES) < 2, reason="takes two drives")
+def test_the_menu_for_several_drives():
+    """No folder holds them, but they're side by side in This PC, where they can be selected together"""
+    result = preview("--all", *map(str, DRIVES))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.strip()
+
+
+def test_a_drive_isnt_beside_what_is_in_it():
+    with pytest.raises(ValueError, match="same folder"):
+        context_menu(["C:\\", "C:\\Windows"])
 
 
 def test_render():

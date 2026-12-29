@@ -107,7 +107,9 @@ def context_menu(paths: Sequence[str | os.PathLike[str]], *, shift: bool = False
     """
     # Not resolve(), which would swap a link for its target
     items = [Path(os.path.abspath(path)) for path in paths]  # ruff: ignore[os-path-abspath]
-    if not items or len({os.path.normcase(item.parent) for item in items}) != 1:
+    # A drive, which has no name, isn't in a folder on disk, but Explorer has them all together in This PC
+    folders = {os.path.normcase(item.parent) if item.name else "This PC" for item in items}
+    if len(folders) != 1:
         raise ValueError("The items have to be in the same folder, as a selection in Explorer is")
 
     with apartment(), contextlib.ExitStack() as stack:
