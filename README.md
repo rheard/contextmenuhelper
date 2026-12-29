@@ -57,12 +57,44 @@ It also only shows the first 16 items in it, counting submenus and what's in the
 python -m contextmenuhelper status                 # what's installed, what the menu holds, and whether it works
 python -m contextmenuhelper preview PATH           # the menu Explorer would show for PATH, without right-clicking
 python -m contextmenuhelper run COMMAND PATH...    # run a command from the terminal, which prints any problems
+python -m contextmenuhelper scripts                # open the folder for scripts of your own
 ```
 
 ## Plugins
 
 * [contextmenuhelper-folderextract](https://github.com/rheard/contextmenuhelper-folderextract): Extract folder(s) here,
     which empties the selected folders into the folder they're in, like 7-Zip's "Extract Here".
+
+### Scripts of your own
+
+A command that's just for you doesn't need a package. Save it as a `.py` file in the folder that `scripts` opens,
+    which is `%APPDATA%\contextmenuhelper\scripts`, and `register` again:
+
+```python
+from datetime import date
+
+from contextmenuhelper import Command, Target
+
+
+class Today(Command):
+    title = "New folder for today"
+    targets = (Target.BACKGROUND,)
+
+    def run(self, paths):
+        (paths[0] / str(date.today())).mkdir(exist_ok=True)
+
+
+menu = Today
+```
+
+A script is the same as a plugin's module, so everything below goes for scripts too.
+They share the first section of the menu.
+A click runs the file as it is at the time, so after changing a `run()` there's nothing more to do.
+    After changing the menu itself, like a `title` or its `targets`, `register` again.
+`register` and `status` import every script to see what's in its menu, so keep the work inside `run()`.
+A script can only import what's installed in the Python that the menu runs.
+One whose name starts with `_` isn't in the menu, so it can hold code for the others to share,
+    with `from contextmenuhelper.scripts import _shared`.
 
 ### Writing a plugin
 

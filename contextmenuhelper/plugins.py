@@ -1,9 +1,11 @@
 """
-Finding the installed plugins, through their entry points.
+Finding the installed plugins, through their entry points, and the user's own scripts.
 
 Every installed distribution lists its entry points in its metadata, in entry_points.txt in its .dist-info folder.
     importlib.metadata reads those lists without importing anything, so only the modules that plugins name in the
     "contextmenuhelper.plugins" group are ever imported: no scanning for subclasses, and no guessing from names.
+
+A script is a plugin like any other, but for where it's found. Its id is its file's name, and its menu is called menu.
 """
 
 from __future__ import annotations
@@ -17,6 +19,7 @@ from importlib.metadata import EntryPoint, entry_points
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from contextmenuhelper import scripts
 from contextmenuhelper.api import Command, Separator, Submenu, Target
 
 if TYPE_CHECKING:
@@ -41,10 +44,37 @@ class PluginError(Exception):
 
 
 @dataclass(frozen=True, slots=True)
-class Plugin:
-    """An installed plugin"""
+class Script:
+    """One of the user's own scripts, in place of the entry point it would have in a package"""
 
-    entry_point: EntryPoint
+    name: str  # Its file's, without the .py
+    dist: None = None  # It isn't from a distribution
+
+    @property
+    def file(self) -> Path:
+        """The script itself"""
+        return scripts_folder() / f"{self.name}.py"
+
+    @property
+    def module(self) -> str:
+        """What it's imported as"""
+        return f"{scripts.__name__}.{self.name}"
+
+    @property
+    def value(self) -> str:
+        """Where its menu is"""
+        return f"{self.module}:menu"
+
+    def load(self) -> object:
+        """Import the script. Returns its menu"""
+        return importlib.import_module(self.module).menu
+
+
+@dataclass(frozen=True, slots=True)
+class Plugin:
+    """An installed plugin, or a script"""
+
+    entry_point: EntryPoint | Script
     menu: tuple[MenuItem, ...]  # The menu its entry point names, checked
     folder: Path | None = None  # The folder of the module its entry point names, where any icon files it ships are
 
@@ -54,8 +84,18 @@ class Plugin:
         return self.entry_point.name
 
     @property
+    def is_script(self) -> bool:
+        """Whether it's one of the user's own scripts, rather than an installed plugin"""
+        return isinstance(self.entry_point, Script)
+
+    @property
+    def order(self) -> tuple[bool, str]:
+        """What to sort plugins by, for the menu: the user's own scripts come first, and then it goes by id"""
+        return not self.is_script, self.id
+
+    @property
     def dist(self) -> str:
-        """The name of the distribution the plugin comes from"""
+        """The name of the distribution the plugin comes from, or the script's file"""
         return _dist(self.entry_point)
 
     @property
@@ -87,20 +127,25 @@ class Plugin:
         raise PluginError(f'The "{self.id}" plugin, from {self.dist}, has no "{command_id}" command.')
 
 
+def scripts_folder() -> Path:
+    """Where the user's own scripts go. It may not be there yet"""
+    return Path(scripts.__path__[0])
+
+
 def discover() -> list[Plugin]:
     """
-    Load every installed plugin.
+    Load every script and every installed plugin.
 
     A plugin that won't load is logged and left out, so one broken plugin doesn't take the whole menu down with it. Of
         two plugins with the same name, the first one found has it, whether it loads or not, since that's the one a
         click on one of its commands would find.
 
     Returns:
-        The plugins, sorted by id.
+        The plugins, in the order they go in the menu.
     """
     plugins: list[Plugin] = []
-    claimed: dict[str, str] = {}  # Each name, and the distribution whose plugin has it
-    for entry_point in entry_points(group=GROUP):
+    claimed: dict[str, str] = {}  # Each name, and the distribution or the script that has it
+    for entry_point in _entry_points():
         if entry_point.name in claimed:
             log.warning(
                 "Skipping the %r plugin from %s: %s already has that name",
@@ -116,15 +161,15 @@ def discover() -> list[Plugin]:
         except PluginError as exc:
             log.warning("Skipping a plugin: %s", exc)
 
-    return sorted(plugins, key=lambda plugin: plugin.id)
+    return sorted(plugins, key=lambda plugin: plugin.order)
 
 
 def load(plugin_id: str) -> Plugin:
     """
-    Load one installed plugin.
+    Load one script or installed plugin.
 
     Args:
-        plugin_id: The plugin's id: the name of its entry point.
+        plugin_id: The plugin's id: the name of its entry point, or of the script.
 
     Returns:
         The plugin.
@@ -132,8 +177,9 @@ def load(plugin_id: str) -> Plugin:
     Raises:
         PluginError: If no installed plugin has that id, or it won't load.
     """
-    for entry_point in entry_points(group=GROUP, name=plugin_id):
-        return _load(entry_point)
+    for entry_point in _entry_points(name=plugin_id):
+        if entry_point.name == plugin_id:
+            return _load(entry_point)
 
     raise PluginError(f'No installed plugin is called "{plugin_id}".')
 
@@ -150,7 +196,16 @@ def find(command_id: str) -> tuple[Plugin, type[Command]]:
     return plugin, plugin.command(name)
 
 
-def _load(entry_point: EntryPoint) -> Plugin:
+def _entry_points(**params: str) -> Iterator[EntryPoint | Script]:
+    """Every script, and then the installed plugins' entry points that match some parameters, once one is asked for"""
+    for file in sorted(scripts_folder().glob("*.py")):
+        if not file.name.startswith("_"):  # Which is only there for other scripts to import
+            yield Script(file.stem)
+
+    yield from entry_points(group=GROUP, **params)
+
+
+def _load(entry_point: EntryPoint | Script) -> Plugin:
     """The plugin an entry point names. Raises PluginError if its menu isn't usable"""
     if not _ID.fullmatch(entry_point.name):
         raise PluginError(f"{_where(entry_point)} has a name that can't be used: stick to letters, digits, '_' and '-'")
@@ -174,7 +229,7 @@ def _load(entry_point: EntryPoint) -> Plugin:
     return Plugin(entry_point, menu, Path(module_file).parent if module_file else None)
 
 
-def _check(items: Iterable[MenuItem], entry_point: EntryPoint, ids: set[str]) -> None:
+def _check(items: Iterable[MenuItem], entry_point: EntryPoint | Script, ids: set[str]) -> None:
     """Make sure a menu holds only commands, separators and submenus, and that each command is usable"""
     for item in items:
         if isinstance(item, Separator):
@@ -243,12 +298,15 @@ def _problem(command: type[Command]) -> str | None:
     return None
 
 
-def _where(entry_point: EntryPoint) -> str:
+def _where(entry_point: EntryPoint | Script) -> str:
     """A plugin, for a message"""
     return f'the "{entry_point.name}" plugin, from {_dist(entry_point)},'
 
 
-def _dist(entry_point: EntryPoint) -> str:
+def _dist(entry_point: EntryPoint | Script) -> str:
+    if isinstance(entry_point, Script):
+        return str(entry_point.file)
+
     return entry_point.dist.name if entry_point.dist else "an unknown distribution"
 
 

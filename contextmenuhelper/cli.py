@@ -5,6 +5,7 @@ The contextmenuhelper command.
     contextmenuhelper unregister      take the menu back out of Explorer
     contextmenuhelper status          show the installed plugins, and what the menu holds
     contextmenuhelper preview PATH    show the menu as Explorer builds it for PATH
+    contextmenuhelper scripts         open the folder for scripts of your own
     contextmenuhelper run ...         run a command on some paths, which is what clicking it in the menu does
 
 `run` is on the menu's path, and Explorer starts one for every selected item, most of which only hand their path over
@@ -99,6 +100,9 @@ def _parser() -> argparse.ArgumentParser:
     preview.add_argument("--shift", action="store_true", help="as if Shift were held down, as the menu opens")
     preview.set_defaults(handler=_preview)
 
+    scripts = actions.add_parser("scripts", help="open the folder for scripts of your own, which go in the menu too")
+    scripts.set_defaults(handler=_scripts)
+
     run = actions.add_parser("run", help="run a command on some paths, which is what clicking it in the menu does")
     how = run.add_mutually_exclusive_group()
     how.add_argument(
@@ -169,7 +173,8 @@ def _status(_args: argparse.Namespace) -> int:
     plugins = discover()
     print("\nPlugins:")
     for plugin in plugins:
-        print(f"  {plugin.id}, from {plugin.dist} {plugin.version}")
+        source = plugin.dist if plugin.is_script else f"{plugin.dist} {plugin.version}"
+        print(f"  {plugin.id}, from {source}")
         for command in plugin.commands():
             shift = ", with Shift held down" if command.shift_only else ""
             print(f"    {command.title} (on {', '.join(_places(command))}{shift})")
@@ -220,6 +225,17 @@ def _preview(args: argparse.Namespace) -> int:
             return 1
 
     print("\n".join(render(lines)))
+    return 0
+
+
+def _scripts(_args: argparse.Namespace) -> int:
+    from contextmenuhelper.plugins import scripts_folder
+
+    folder = scripts_folder()
+    folder.mkdir(parents=True, exist_ok=True)
+    print(f"Scripts of your own go in {folder}.")
+    print("Run register again after adding one, to put it in the menu.")
+    os.startfile(folder)
     return 0
 
 

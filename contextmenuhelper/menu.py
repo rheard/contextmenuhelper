@@ -1,10 +1,10 @@
 """
 What goes in the Python submenu, in what order, and what each command runs.
 
-Each plugin gets a section of its own, in order of the plugins' ids, with a line between sections. Inside its section,
-    a plugin's items keep the order it listed them in, with its own separators and submenus. Each place the menu appears
-    (each Target) gets only the commands that apply there, so a submenu left empty there is dropped, and so is a
-    separator left with nothing on one side of it.
+Each plugin gets a section of its own, in order of the plugins' ids, with a line between sections. Before them come the
+    user's own scripts, in one section together. Inside its section, a plugin's items keep the order it listed them in,
+    with its own separators and submenus. Each place the menu appears (each Target) gets only the commands that apply
+    there, so a submenu left empty there is dropped, and so is a separator left with nothing on one side of it.
 
 A command for some file types is filtered by Explorer itself: its item carries an AppliesTo query, which Explorer checks
     against the right-clicked file as it builds the menu. A submenu whose every item is filtered that way is filtered
@@ -159,13 +159,13 @@ def layout(plugins: Iterable[Plugin], python: Path | None = None) -> dict[Target
         The Python submenu for each Target that has anything in it, holding everything else.
     """
     python = python or interpreter()
-    ordered = sorted(plugins, key=lambda plugin: plugin.id)
+    ordered = sorted(plugins, key=lambda plugin: plugin.order)
     menus: dict[Target, Branch] = {}
     for target in Target:
         nodes: list[Node] = []
         for plugin in ordered:
             section = _place(plugin, plugin.menu, target, python)
-            if section and nodes:
+            if section and nodes and not plugin.is_script:  # Anything before a script is another one
                 section[0] = replace(section[0], separator_before=True)
 
             nodes += section

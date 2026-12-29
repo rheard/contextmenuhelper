@@ -9,12 +9,15 @@ import winreg
 
 import pytest
 
-from contextmenuhelper import registry, report
+from contextmenuhelper import plugins, registry, report, scripts
 
 @pytest.fixture(autouse=True)
 def appdata(tmp_path_factory, monkeypatch):
-    """Keep the log and the spool out of the real %LOCALAPPDATA%, in this process and in any it starts"""
-    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path_factory.mktemp("appdata")))
+    """Keep away from the real AppData, for the log, the spool and scripts, in this process and in any it starts"""
+    appdata = tmp_path_factory.mktemp("appdata")
+    monkeypatch.setenv("APPDATA", str(appdata / "Roaming"))
+    monkeypatch.setenv("LOCALAPPDATA", str(appdata / "Local"))
+    monkeypatch.setattr(scripts, "__path__", [str(appdata / "Roaming" / "contextmenuhelper" / "scripts")])
     monkeypatch.setattr(report, "_start_logging", lambda: None)
 
 
@@ -38,6 +41,23 @@ def install(tmp_path_factory, monkeypatch):
     yield install
     for name in installed:
         sys.modules.pop(name, None)
+
+
+@pytest.fixture
+def script():
+    """Save a script of the user's own"""
+    saved = []
+
+    def script(name: str, code: str) -> None:
+        plugins.scripts_folder().mkdir(parents=True, exist_ok=True)
+        (plugins.scripts_folder() / f"{name}.py").write_text(textwrap.dedent(code), encoding="utf-8")
+        importlib.invalidate_caches()
+        saved.append(name)
+
+    yield script
+    for name in saved:
+        if sys.modules.pop(f"{scripts.__name__}.{name}", None):
+            delattr(scripts, name)
 
 
 @pytest.fixture
