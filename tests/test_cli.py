@@ -263,6 +263,15 @@ def test_register_status_and_unregister(monkeypatch, capsys):
 
 
 @pytest.mark.usefixtures("classes")
+def test_a_menu_that_spells_this_python_in_another_case(monkeypatch, capsys):
+    r"""As it does when Python was started as c:\..., which some terminals do, and then status is run as C:\..."""
+    monkeypatch.setattr(cli, "_try_out", lambda _menus: [])
+    registry.register(menu.layout(discover(), python=Path(str(menu.interpreter()).swapcase())))
+    assert main(["status"]) == 0
+    assert "doesn't match" not in capsys.readouterr().out
+
+
+@pytest.mark.usefixtures("classes")
 def test_a_menu_that_runs_another_python(monkeypatch, capsys):
     """That Python's plugins can't be judged from here, and moving the menu to this one should be news"""
     monkeypatch.setattr(cli, "_try_out", lambda _menus: [])

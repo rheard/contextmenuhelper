@@ -186,7 +186,7 @@ def _status(_args: argparse.Namespace) -> int:
     if elsewhere:
         # Another Python's plugins are its own business: _try_out() has checked its commands are all there
         print("  That isn't this Python, so the plugins above, which are this one's, may not be the menu's.")
-    elif menus != menu.layout(plugins):
+    elif menus != menu.layout(plugins, *_pythons(menus)):  # This Python, spelled as the menu has it, like c:\ for C:\
         problems.append("The menu doesn't match the plugins installed here.")
 
     if problems:
