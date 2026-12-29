@@ -19,6 +19,10 @@ Explorer hides a verb marked Extended until Shift is held down, but only a verb 
     Extended, in the first, and the rest, unmarked, in the second. Explorer only shows the first verb of each name it
     finds, so without Shift it skips the first, and shows the second, and with Shift, it shows the first, and skips the
     second.
+
+Explorer only shows the first 16 items in the whole Python submenu, counting its submenus and everything in them, but
+    not the items it hides from the file that was right-clicked. Past those, it leaves items out without a word, so
+    left_out() works out which.
 """
 
 from __future__ import annotations
@@ -28,15 +32,20 @@ import winreg
 
 from ctypes import wintypes
 from dataclasses import replace
+from itertools import islice
 
 from contextmenuhelper.api import Target
-from contextmenuhelper.menu import Branch, Entry, Node, entries, without_shift_only
+from contextmenuhelper.menu import Branch, Entry, Node, entries, file_types, showing, without_shift_only
 
 #: The menu's verb name, in each Target's shell key
 MENU_KEY = "ContextMenuHelper"
 
 #: Where the classes are, under HKEY_CURRENT_USER. Tests point it somewhere else
 CLASSES = r"Software\Classes"
+
+#: The most items Explorer shows in the whole Python submenu. Microsoft doesn't document it: it's what Explorer does, on
+#:   Windows 11, for any menu made with SubCommands
+MAX_ITEMS = 16
 
 #: For each place where it can be done, the two classes a menu with some Shift-only commands goes in, in the order
 #:   Explorer reads them, each with the query that keeps it off everything else that class is on, if it needs one.
@@ -112,6 +121,34 @@ def unhidden(menus: dict[Target, Branch]) -> list[tuple[Target, Entry]]:
         for entry in entries(menu.items)
         if entry.shift_only
     ]
+
+
+def left_out(target: Target, menu: Branch) -> dict[str, list[str]]:
+    """
+    Find the commands in a menu that Explorer leaves out, for being past its first MAX_ITEMS items.
+
+    Args:
+        target: The place the menu appears.
+        menu: The menu.
+
+    Returns:
+        The id of each command that's left out, with the extensions of the files it's left out on. If it's left out on
+            every file it's for, whatever the extension, or the place isn't files, "" is among them.
+    """
+    roots = [root for _cls, root in _roots(target, menu)]  # One without Shift and one with it, if they differ
+    commands: dict[str, list[str]] = {}
+    for file_type in ("", *file_types(menu.items)):
+        shown = {
+            node.id
+            for root in roots
+            for node in islice(showing(root.items, file_type), MAX_ITEMS)
+            if isinstance(node, Entry)
+        }
+        for node in showing(menu.items, file_type):
+            if isinstance(node, Entry) and node.id not in shown:
+                commands.setdefault(node.id, []).append(file_type)
+
+    return commands
 
 
 def _roots(target: Target, menu: Branch) -> list[tuple[str, Branch]]:

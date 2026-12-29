@@ -268,6 +268,25 @@ def test_a_shift_only_command_is_marked(capsys):
     assert "Hidden  [p.h]  (with Shift)" in capsys.readouterr().out
 
 
+def test_commands_explorer_has_no_room_for_are_marked(capsys):
+    """Explorer only shows the first 16 items, counting submenus and what's in them"""
+    jpg = Entry("p.jpg", "JPG", "run", applies_to=menu.file_types_query([".jpg"]))
+    any_file = [Entry(f"p.c{number}", f"C{number}", "run") for number in range(1, 17)]
+    cli._print_menus({Target.FILES: Branch("Python", (jpg, *any_file[:15], Branch("More", (any_file[15],))))})
+    out = capsys.readouterr().out
+    assert "C15  [p.c15]\n" in out
+    assert "C16  [p.c16]  (left out)\n" in out  # The submenu it's in is the 16th item, or on a .jpg the 17th
+    assert "only shows the first 16 items" in out
+
+    cli._print_menus({Target.FILES: Branch("Python", (jpg, *any_file))})
+    assert "C16  [p.c16]  (left out on .jpg files)\n" in capsys.readouterr().out
+
+    cli._print_menus({Target.FILES: Branch("Python", tuple(any_file))})
+    out = capsys.readouterr().out
+    assert "left out" not in out
+    assert "first 16 items" not in out
+
+
 def test_trying_out_a_python_thats_gone(tmp_path):
     missing = tmp_path / "pythonw.exe"
     command = menu.command_line("p.a", Target.FOLDERS, collect=True, python=missing)

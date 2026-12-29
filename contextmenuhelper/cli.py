@@ -392,15 +392,22 @@ def _try_out(menus: dict[Target, Branch]) -> list[str]:
 
 
 def _print_menus(menus: dict[Target, Branch]) -> None:
+    from contextmenuhelper import registry
+
     if not menus:
         print("  isn't registered")
         return
 
+    crowded = False
     for target, root in menus.items():
+        left_out = registry.left_out(target, root)
+        crowded |= bool(left_out)
         print(f"  On {_PLACES[target]}:")
-        _print_nodes(root.items, "    ")
+        _print_nodes(root.items, "    ", left_out)
 
     print("  Its commands run", " and ".join(str(python) for python in _pythons(menus)))
+    if crowded:
+        print(f"  Explorer only shows the first {registry.MAX_ITEMS} items, counting submenus and what's in them")
 
 
 def _pythons(menus: dict[Target, Branch]) -> list[Path]:
@@ -410,7 +417,8 @@ def _pythons(menus: dict[Target, Branch]) -> list[Path]:
     return sorted({menu.interpreter_of(entry.command) for entry in menu.entries(menus.values())})
 
 
-def _print_nodes(nodes: tuple[Node, ...], indent: str) -> None:
+def _print_nodes(nodes: tuple[Node, ...], indent: str, left_out: dict[str, list[str]]) -> None:
+    """Print some of a menu, marking the commands in left_out, as registry.left_out() gives them"""
     from contextmenuhelper import menu
 
     for node in nodes:
@@ -420,9 +428,15 @@ def _print_nodes(nodes: tuple[Node, ...], indent: str) -> None:
         shift = "  (with Shift)" if node.shift_only else ""
         if isinstance(node, menu.Branch):
             print(f"{indent}{node.title} >{shift}")
-            _print_nodes(node.items, f"{indent}  ")
-        else:
-            print(f"{indent}{node.title}  [{node.id}]{shift}")
+            _print_nodes(node.items, f"{indent}  ", left_out)
+            continue
+
+        note = ""
+        if node.id in left_out:
+            file_types = left_out[node.id]
+            note = "  (left out)" if "" in file_types else f"  (left out on {', '.join(file_types)} files)"
+
+        print(f"{indent}{node.title}  [{node.id}]{shift}{note}")
 
 
 def _log_to_terminal() -> None:

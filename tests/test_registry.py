@@ -8,7 +8,7 @@ import pytest
 
 from contextmenuhelper import registry
 from contextmenuhelper.api import Target
-from contextmenuhelper.menu import Branch, Entry
+from contextmenuhelper.menu import Branch, Entry, file_types_query
 
 def root(*items: Entry | Branch, icon: str | None = None, applies_to: str | None = None, shift_only: bool = False):
     """The Python submenu, holding items"""
@@ -110,6 +110,43 @@ def test_items_are_named_to_sort_in_order():
     menus = {Target.FILES: root(*(Entry(f"p.c{number}", f"C{number}", "run") for number in range(12)))}
     registry.register(menus)
     assert registry.registered() == menus
+
+
+def commands(count: int, *, prefix: str = "p.c", file_type: str | None = None) -> list[Entry]:
+    query = file_types_query([file_type]) if file_type else None
+    return [Entry(f"{prefix}{number}", f"C{number}", "run", applies_to=query) for number in range(1, count + 1)]
+
+
+def test_explorer_only_shows_the_first_16_items():
+    assert registry.left_out(Target.FOLDERS, root(*commands(16))) == {}
+    assert registry.left_out(Target.FOLDERS, root(*commands(18))) == {"p.c17": [""], "p.c18": [""]}
+
+
+def test_submenus_and_what_is_in_them_count():
+    """The submenu here is the 11th item, and what's in it is the 12th to the 16th, so there's no room for the last"""
+    menu = root(*commands(10), Branch("More", tuple(commands(5, prefix="p.more"))), Entry("p.last", "Last", "run"))
+    assert registry.left_out(Target.FOLDERS, menu) == {"p.last": [""]}
+
+
+def test_a_submenu_can_run_out_of_room_partway():
+    menu = root(*commands(13), Branch("More", tuple(commands(4, prefix="p.more"))))
+    assert registry.left_out(Target.BACKGROUND, menu) == {"p.more3": [""], "p.more4": [""]}
+
+
+def test_only_the_items_for_the_file_that_was_clicked_count():
+    """A .jpg gets all 18 of these, of which the last two are left out, and any other file only gets the last 10"""
+    menu = root(*commands(8, prefix="p.jpg", file_type=".jpg"), *commands(10))
+    assert registry.left_out(Target.FILES, menu) == {"p.c9": [".jpg"], "p.c10": [".jpg"]}
+
+    both = root(*commands(16), *commands(1, prefix="p.jpg", file_type=".jpg"), *commands(1, prefix="p.any"))
+    assert registry.left_out(Target.FILES, both) == {"p.any1": ["", ".jpg"], "p.jpg1": [".jpg"]}
+
+
+def test_a_command_that_shift_only_commands_push_out_still_shows_without_shift():
+    shifted = [replace(command, shift_only=True) for command in commands(4, prefix="p.shift")]
+    menu = root(*shifted, *commands(14))
+    assert registry.left_out(Target.FOLDERS, menu) == {}
+    assert registry.left_out(Target.BACKGROUND, menu) == {"p.c13": [""], "p.c14": [""]}  # Where they always show
 
 
 @pytest.mark.usefixtures("classes")

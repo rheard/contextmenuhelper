@@ -15,6 +15,7 @@ A command for some file types is filtered by Explorer itself: its item carries a
 from __future__ import annotations
 
 import logging
+import re
 import sys
 
 from dataclasses import dataclass, replace
@@ -37,6 +38,9 @@ TITLE = "Python"
 #:   variables out. (-I would do both, but it also leaves out the user's own site-packages, where pip installs when it
 #:   can't write to Python's, as with the Microsoft Store's Python, or one installed for all users.)
 FLAGS = ("-E", "-P")
+
+# An extension in an AppliesTo query, as file_types_query() writes it
+_QUERIED = re.compile(r'System\.FileExtension:="([^"]+)"')
 
 log = logging.getLogger(__name__)
 
@@ -124,6 +128,11 @@ def file_types_query(file_types: Iterable[str]) -> str | None:
     return " OR ".join(f'System.FileExtension:="{file_type}"' for file_type in file_types) or None
 
 
+def file_types(nodes: Iterable[Node]) -> list[str]:
+    """Every extension that commands in some nodes are for, read back from their queries"""
+    return sorted({file_type for entry in entries(nodes) for file_type in _QUERIED.findall(entry.applies_to or "")})
+
+
 def applies_to(nodes: Iterable[Node]) -> str | None:
     """
     The AppliesTo query for a menu holding these nodes, so that it only shows when something in it would.
@@ -199,6 +208,25 @@ def entries(nodes: Iterable[Node]) -> Iterator[Entry]:
             yield from entries(node.items)
         else:
             yield node
+
+
+def showing(nodes: Iterable[Node], file_type: str) -> Iterator[Node]:
+    """
+    Every item in some nodes that shows for one type of file, in the order Explorer goes through them.
+
+    Args:
+        nodes: The nodes.
+        file_type: The file's extension, or "" for one that no command is for in particular.
+
+    Yields:
+        Each command, and each submenu before what's in it.
+    """
+    query = file_types_query([file_type]) or ""
+    for node in nodes:
+        if node.applies_to is None or query in node.applies_to:
+            yield node
+            if isinstance(node, Branch):
+                yield from showing(node.items, file_type)
 
 
 def _place(plugin: Plugin, items: Sequence[MenuItem], target: Target, python: Path) -> list[Node]:

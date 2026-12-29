@@ -50,6 +50,8 @@ Right-click some folders, files or drives, or the empty space in a folder,
 Windows 11 puts it under "Show more options" (Shift+right-click goes straight there),
     unless you've switched back to the classic menu.
 Explorer leaves it out when more than 100 items are selected.
+It also only shows the first 16 items in it, counting submenus and what's in them.
+`register` and `status` mark any commands that are left out.
 
 ```bash
 python -m contextmenuhelper status                 # what's installed, what the menu holds, and whether it works
