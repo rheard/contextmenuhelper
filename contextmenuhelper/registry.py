@@ -226,6 +226,11 @@ def _write(path: str, node: Node, target: Target) -> None:
 
         if isinstance(node, Branch):
             _set(key, "SubCommands", "")  # Empty: the items are in this key's own shell subkey
+        else:
+            # Explorer would start a background's command in the folder it's for, which then couldn't be renamed, moved
+            #   or deleted while it runs. This starts it in System32 instead. (Python changing its own folder wouldn't
+            #   do: in a venv, pythonw.exe only starts the real one, and waits for it in the folder it was started in.)
+            _set(key, "NoWorkingDirectory", "")
 
     if isinstance(node, Entry):
         with _create(rf"{path}\command") as key:

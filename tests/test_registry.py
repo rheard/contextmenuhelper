@@ -50,6 +50,7 @@ def test_the_keys_and_values(classes):
     assert value(menu, "Icon") == r"C:\Python\pythonw.exe,0"
 
     assert value(rf"{menu}\shell\00 p.a", "MUIVerb") == "A"
+    assert not value(rf"{menu}\shell\00 p.a", "NoWorkingDirectory")  # So a command can rename the folder it's run in
     assert value(rf"{menu}\shell\00 p.a\command") == "run a"
     with pytest.raises(FileNotFoundError):
         value(rf"{menu}\shell\00 p.a", "CommandFlags")

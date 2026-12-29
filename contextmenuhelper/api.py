@@ -87,7 +87,8 @@ class Command:
 
         Args:
             paths: The selected items that the command's targets match, in the order Explorer sorts their names in, or
-                for Target.BACKGROUND, the folder whose background was right-clicked.
+                for Target.BACKGROUND, the folder whose background was right-clicked. Go by these for the folder it was
+                run in, not by the working directory, which is System32.
         """
         raise NotImplementedError
 

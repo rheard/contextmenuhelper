@@ -265,7 +265,7 @@ def _run_batch(command_id: str, paths: list[str], *, background: bool = False, w
     from contextmenuhelper.plugins import PluginError, find
 
     log = report.logger(__name__)
-    log.info("Running %s on %d path(s), from %s: %s", command_id, len(paths), Path.cwd(), paths)
+    log.info("Running %s on %d path(s): %s", command_id, len(paths), paths)
     try:
         _plugin, command = find(command_id)
     except PluginError as exc:

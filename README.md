@@ -117,6 +117,9 @@ Once it's installed, `python -m contextmenuhelper run tidy.flatten SOME_FOLDER` 
     or `Target.DRIVES` (right-clicking a drive itself, like C: or a USB stick, which `run()` gets as `C:\`).
     Explorer picks which commands to show from the item that was right-clicked,
     and `run()` is only given the selected items that match its targets, or for a background, its folder.
+ * To find the folder a command was run in, look at what it was given: it's `paths[0].parent` for a selection,
+    or `paths[0]` itself for a background. The working directory won't tell you: the menu starts every command in
+    `C:\Windows\System32`, since Windows won't let a folder be renamed or deleted while it's a program's working directory.
  * `file_types` narrows a command on files down to some extensions.
     Explorer itself hides the command for other files, and hides a submenu,
     or the whole Python submenu, when nothing in it is for the file that was right-clicked.
