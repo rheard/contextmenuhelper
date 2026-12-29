@@ -104,6 +104,26 @@ def test_a_process_is_asked_about_before_its_paths_are_taken(tmp_path, monkeypat
     finish(child)
 
 
+def test_paths_that_cant_be_read_yet_are_left_for_the_process_that_dropped_them(tmp_path, monkeypatch):
+    """Something like a virus scanner can be holding the file, and that process is still there to try again"""
+    held = collector._drop(tmp_path, ["held"])
+    time.sleep(0.05)  # So that the next one is sure to get a name of its own
+    collector._drop(tmp_path, ["free"])
+    read_text = Path.read_text
+
+    def read_unless_held(path: Path, *args, **kwargs) -> str:
+        if path.stem == held.stem:
+            raise PermissionError(13, "It's in use")
+
+        return read_text(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "read_text", read_unless_held)
+        assert collector._take(tmp_path, quiet=0.1, max_wait=5) == ["free"]
+
+    assert collector._take(tmp_path, quiet=0.1, max_wait=5) == ["held"]
+
+
 def test_paths_from_a_process_that_is_gone_are_dropped(tmp_path):
     spool, out = tmp_path / "spool", tmp_path / "out.jsonl"
     spool.mkdir()

@@ -162,21 +162,21 @@ def _take(spool: Path, quiet: float, max_wait: float) -> list[str]:
 
     batch: list[str] = []
     for name in sorted(waiting):  # By the time they were dropped
-        # Whether the process that dropped it is waiting on it is asked before taking it, since taking it is what lets
-        #   that process go
-        waiting_on_it = _waiting(name)
         dropped = spool / name
         taken = dropped.with_suffix(".taken")
         try:
-            dropped.replace(taken)
+            # Taking it is what lets the process that dropped it go, so that's last: if it can't be read, say, that
+            #   process still has it, and leads a batch of its own with it once it can be
             # Not splitlines(), which also splits at characters a name can hold, like U+2028
-            paths = taken.read_text(encoding="utf-8", errors="surrogatepass").split("\n")
+            paths = dropped.read_text(encoding="utf-8", errors="surrogatepass").split("\n")
+            waiting_on_it = _waiting(name)
+            dropped.replace(taken)
         except OSError:
             logger(__name__).exception("Couldn't take %s", dropped)
             continue
-        finally:
-            with contextlib.suppress(OSError):
-                taken.unlink()
+
+        with contextlib.suppress(OSError):
+            taken.unlink()
 
         if waiting_on_it:
             batch += paths
