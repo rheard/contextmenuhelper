@@ -66,6 +66,9 @@ _IID_IKNOWN_FOLDER_MANAGER = GUID.parse("8be2d872-86aa-4d47-b776-32cca40c7018")
 
 ole32.CoCreateInstance.argtypes = (POINTER(GUID), c_void_p, wintypes.DWORD, POINTER(GUID), POINTER(c_void_p))
 shell32.SHCreateItemFromParsingName.argtypes = (wintypes.LPCWSTR, c_void_p, POINTER(GUID), POINTER(c_void_p))
+shell32.SHCreateItemFromRelativeName.argtypes = (
+    c_void_p, wintypes.LPCWSTR, c_void_p, POINTER(GUID), POINTER(c_void_p),
+)
 shell32.SHGetKnownFolderPath.argtypes = (POINTER(GUID), wintypes.DWORD, wintypes.HANDLE, POINTER(wintypes.LPWSTR))
 
 
@@ -188,7 +191,7 @@ class FileOperation:
         self.flags = flags
         self.queued = 0
         self._operation: Interface | None = None
-        self._folders: dict[str, Interface] = {}  # Destination folders, which are often the same for every item
+        self._folders: dict[str, Interface] = {}  # The folders items are in and go to, often the same for every item
         self._exit = contextlib.ExitStack()
 
     def __enter__(self) -> Self:
@@ -219,16 +222,18 @@ class FileOperation:
 
     def rename(self, item: str | os.PathLike[str], name: str) -> None:
         """Queue giving item a new name, in the same folder"""
+        operation = self._interface()
         name = _new_name(name)
-        with _shell_item(item) as shell_item:
-            self._interface().call(_RENAME_ITEM, (c_void_p, wintypes.LPCWSTR, c_void_p), shell_item.pointer, name, None)
+        with self._item(item) as shell_item:
+            operation.call(_RENAME_ITEM, (c_void_p, wintypes.LPCWSTR, c_void_p), shell_item.pointer, name, None)
 
         self.queued += 1
 
     def delete(self, item: str | os.PathLike[str]) -> None:
         """Queue deleting item: to the Recycle Bin, unless FOF_ALLOWUNDO is left out of the flags"""
-        with _shell_item(item) as shell_item:
-            self._interface().call(_DELETE_ITEM, (c_void_p, c_void_p), shell_item.pointer, None)
+        operation = self._interface()
+        with self._item(item) as shell_item:
+            operation.call(_DELETE_ITEM, (c_void_p, c_void_p), shell_item.pointer, None)
 
         self.queued += 1
 
@@ -265,8 +270,28 @@ class FileOperation:
 
         return self._operation
 
+    def _item(self, path: str | os.PathLike[str]) -> Interface:
+        """
+        An IShellItem for something to work on, found by its name in the folder it's in.
+
+        The shell takes over 2 ms to find a whole path, and under 0.2 ms to find a name in a folder it already has. With
+            a few thousand files to queue, that's the difference between seconds with nothing to show and hardly any.
+
+        Returns:
+            The item, for the caller to release.
+        """
+        _usable(path)
+        folder, name = os.path.split(os.path.abspath(path))  # ruff: ignore[os-path-abspath] - as in _shell_item()
+        if not name:  # The root of a drive, which isn't in a folder
+            return _shell_item(path)
+
+        item = Interface()
+        parent = self._folder(folder)
+        shell32.SHCreateItemFromRelativeName(parent.pointer, name, None, byref(_IID_ISHELL_ITEM), byref(item.pointer))
+        return item
+
     def _folder(self, folder: str | os.PathLike[str]) -> Interface:
-        """The IShellItem for a destination folder, made once for however many items go there"""
+        """The IShellItem for a folder, made once for however many items are in it or go to it"""
         _usable(folder)  # Before looking in the cache, where "Data." would find "Data"
         key = os.path.normcase(os.path.abspath(folder))  # ruff: ignore[os-path-abspath] - not a link's target
         if key not in self._folders:
@@ -280,7 +305,7 @@ class FileOperation:
         operation = self._interface()
         name = _new_name(name)
         destination = self._folder(folder)
-        with _shell_item(item) as shell_item:
+        with self._item(item) as shell_item:
             operation.call(
                 method,
                 (c_void_p, c_void_p, wintypes.LPCWSTR, c_void_p),

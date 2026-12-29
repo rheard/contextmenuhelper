@@ -69,6 +69,21 @@ def test_many_items_into_one_folder(tmp_path):
     assert tree(tmp_path) == {"from": {}, "to": {f"{number}.txt": str(number) for number in range(50)}}
 
 
+def test_a_folder_is_only_looked_up_once_for_all_the_items_in_it(tmp_path, monkeypatch):
+    """The shell takes milliseconds over a whole path, so a path for each item would hold a big folder up for seconds"""
+    make(tmp_path, {"from": {f"{number}.txt": str(number) for number in range(50)}, "to": {}})
+    looked_up = []
+    shell_item = fileops._shell_item
+    monkeypatch.setattr(fileops, "_shell_item", lambda path: looked_up.append(Path(path).name) or shell_item(path))
+    with FileOperation(fileops.NO_UI) as operation:
+        for item in (tmp_path / "from").iterdir():
+            operation.move(item, tmp_path / "to")
+
+        assert operation.queued == 50
+
+    assert sorted(looked_up) == ["from", "to"]
+
+
 @pytest.mark.parametrize("name", ["notes.", "notes ", "dir.\\notes.txt"])
 def test_a_name_ending_in_a_dot_or_space_is_refused(tmp_path, name):
     """Windows drops the dot or space, so the shell would act on "notes" instead: never the one that was meant"""
