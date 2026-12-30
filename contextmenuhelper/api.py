@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import enum
 
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, ClassVar
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Sequence
     from pathlib import Path
 
 
@@ -101,55 +102,26 @@ def _as_tuple(value: Any, single: type) -> Any:  # ruff: ignore[any-type] - chec
     return tuple(value) if isinstance(value, list) else value
 
 
-# Separator and Submenu are written out by hand, rather than as dataclasses, since every process the menu starts imports
-#   this module, most of them only to hand a path to another, and importing dataclasses would slow each one down
-
-
+@dataclass(frozen=True, slots=True)
 class Separator:
     """A line across the menu, between the items before it and the items after it"""
 
-    __slots__ = ()
 
-    def __repr__(self) -> str:
-        return "Separator()"
-
-    def __eq__(self, other: object) -> bool:
-        return isinstance(other, Separator)
-
-    def __hash__(self) -> int:
-        return hash(Separator)
-
-
+@dataclass(frozen=True, slots=True)
 class Submenu:
-    """A menu inside the Python submenu, which opens from an item called title"""
+    """A menu inside the Python submenu"""
 
-    __slots__ = ("icon", "items", "title")
+    #: The text of the item it opens from
+    title: str
 
-    def __init__(self, title: str, items: Iterable[MenuItem], icon: str | None = None) -> None:
-        """
-        Make a submenu.
+    #: What's in it: commands, separators, and submenus of its own. It's kept as a tuple
+    items: Sequence[MenuItem]
 
-        Args:
-            title: The text of the item it opens from.
-            items: What's in it: commands, separators, and submenus of its own.
-            icon: The item's icon, if it has one, given the way a Command's is.
-        """
-        self.title = title
-        self.items = tuple(items)
-        self.icon = icon
+    #: The item's icon, if it has one, given the way a Command's is
+    icon: str | None = None
 
-    def __repr__(self) -> str:
-        icon = f", icon={self.icon!r}" if self.icon else ""
-        return f"Submenu({self.title!r}, {list(self.items)!r}{icon})"
-
-    def __eq__(self, other: object) -> bool:
-        if not isinstance(other, Submenu):
-            return False
-
-        return (self.title, self.items, self.icon) == (other.title, other.items, other.icon)
-
-    def __hash__(self) -> int:
-        return hash((self.title, self.items, self.icon))
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "items", tuple(self.items))
 
 
 #: What a plugin's menu is made of
