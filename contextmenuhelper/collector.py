@@ -3,7 +3,7 @@ Gathering the processes Explorer starts for a selection back into one run.
 
 For a command-line verb, Explorer starts one process per selected item, all at once. Each of them calls gather() with
     its own path, which drops the path into a spool folder. The first to take the spool's mutex is the leader: it waits
-    until no new path has turned up for a moment, takes every path in the spool, lets go of the mutex, and runs the
+    until none of the others are still on their way, takes every path in the spool, lets go of the mutex, and runs the
     command once with all of them.
 
 The others wait until their paths have been taken, then exit, so a path is never stranded by a process that gave up on
@@ -17,6 +17,8 @@ import contextlib
 import ctypes
 import functools
 import os
+import re
+import sys
 import time
 import zlib
 
@@ -30,9 +32,17 @@ if TYPE_CHECKING:
     from pathlib import Path
     from typing import Self
 
-#: How long no new path has to turn up before a batch runs, in seconds. Explorer starts every process at once, but each
-#:   one still has to start Python, so the paths trickle in over a few tenths of a second.
-QUIET = 0.4
+#: How long no new path has to turn up before a batch runs, in seconds, once no process is still on its way. Explorer
+#:   starts them one after another, so this only has to outlast the moment between two of them.
+QUIET = 0.2
+
+#: How long a batch waits for the next path while there are processes on their way, in seconds. A hundred of them can
+#:   keep each other from starting for a second or more. There's a limit to it since some may never bring a path here:
+#:   those of another command, clicked right after this one, look just the same.
+PATIENCE = 3.0
+
+#: How much earlier than the leader another process can have started and still be from the same click, in seconds
+SAME_CLICK = 1.0
 
 #: The longest a batch waits to fill, however steadily paths keep arriving. Explorer starts up to 100 processes for a
 #:   selection, which can take several seconds to all arrive on a busy machine.
@@ -48,6 +58,25 @@ _WAIT_ABANDONED = 0x80  # The last holder exited without letting go, which still
 _WAIT_TIMEOUT = 0x102
 _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 _STILL_ACTIVE = 259
+_TH32CS_SNAPPROCESS = 0x2
+
+
+class _ProcessEntry(ctypes.Structure):
+    """A PROCESSENTRY32W, which describes a running process"""
+
+    _fields_ = (
+        ("dwSize", wintypes.DWORD),
+        ("cntUsage", wintypes.DWORD),
+        ("th32ProcessID", wintypes.DWORD),
+        ("th32DefaultHeapID", ctypes.c_size_t),
+        ("th32ModuleID", wintypes.DWORD),
+        ("cntThreads", wintypes.DWORD),
+        ("th32ParentProcessID", wintypes.DWORD),
+        ("pcPriClassBase", wintypes.LONG),
+        ("dwFlags", wintypes.DWORD),
+        ("szExeFile", wintypes.WCHAR * wintypes.MAX_PATH),
+    )
+
 
 _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 _kernel32.CreateMutexW.argtypes = (wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR)
@@ -64,6 +93,12 @@ _kernel32.GetExitCodeProcess.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintype
 _kernel32.GetExitCodeProcess.restype = wintypes.BOOL
 _kernel32.GetProcessTimes.argtypes = (wintypes.HANDLE, *(ctypes.POINTER(wintypes.FILETIME),) * 4)
 _kernel32.GetProcessTimes.restype = wintypes.BOOL
+_kernel32.CreateToolhelp32Snapshot.argtypes = (wintypes.DWORD, wintypes.DWORD)
+_kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+_kernel32.Process32FirstW.argtypes = (wintypes.HANDLE, ctypes.POINTER(_ProcessEntry))
+_kernel32.Process32FirstW.restype = wintypes.BOOL
+_kernel32.Process32NextW.argtypes = (wintypes.HANDLE, ctypes.POINTER(_ProcessEntry))
+_kernel32.Process32NextW.restype = wintypes.BOOL
 _kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
 _kernel32.CloseHandle.restype = wintypes.BOOL
 
@@ -74,6 +109,7 @@ def gather(
     run: Callable[[list[str]], int],
     spool: Path | None = None,
     quiet: float = QUIET,
+    patience: float = PATIENCE,
     max_wait: float = MAX_WAIT,
 ) -> int | None:
     r"""
@@ -85,7 +121,8 @@ def gather(
         run: Runs the command on a batch of paths, in the order Explorer sorts their names in, and returns its exit
             code. Only the leader calls it.
         spool: The spool folder, by default %LOCALAPPDATA%\contextmenuhelper\spool\<command_id>.
-        quiet: How long, in seconds, no new path has to turn up before a batch runs.
+        quiet: How long, in seconds, no new path has to turn up before a batch runs, with no process still on its way.
+        patience: How long, in seconds, a batch waits for the next path while there are processes on their way.
         max_wait: The longest, in seconds, a batch waits to fill.
 
     Returns:
@@ -100,7 +137,7 @@ def gather(
                 continue
 
             try:
-                batch = _take(spool, quiet, max_wait)
+                batch = _take(spool, quiet, patience, max_wait)
             finally:
                 mutex.release()
 
@@ -135,9 +172,9 @@ def _drop(spool: Path, paths: list[str]) -> Path:
     return dropped
 
 
-def _take(spool: Path, quiet: float, max_wait: float) -> list[str]:
+def _take(spool: Path, quiet: float, patience: float, max_wait: float) -> list[str]:
     """
-    Wait for the arrivals to go quiet, then take every path waiting in the spool.
+    Wait until no more paths are on their way, then take every path waiting in the spool.
 
     Returns:
         The paths, in the order Explorer sorts their names in: none if nothing was waiting.
@@ -155,7 +192,8 @@ def _take(spool: Path, quiet: float, max_wait: float) -> list[str]:
             seen |= waiting
             last_arrival = now
 
-        if now - last_arrival >= quiet or now - start >= max_wait:
+        lull = now - last_arrival
+        if now - start >= max_wait or lull >= patience or (lull >= quiet and not _on_their_way(waiting)):
             break
 
         time.sleep(_POLL)
@@ -192,6 +230,44 @@ def _take(spool: Path, quiet: float, max_wait: float) -> list[str]:
     return sorted(batch, key=functools.cmp_to_key(shlwapi.StrCmpLogicalW))
 
 
+def _on_their_way(arrived: set[str]) -> bool:
+    """
+    See whether Explorer has started processes for this selection that are still on their way here.
+
+    Args:
+        arrived: The names of the spool files that are there already.
+
+    Returns:
+        Whether there are any: processes started along with this one that haven't dropped their paths.
+    """
+    processes = _processes()
+
+    def launched(pid: int) -> int:
+        """The process Explorer started. A virtual environment's pythonw.exe starts the real one, and waits for it"""
+        return processes[pid][0] if sys.prefix != sys.base_prefix and pid in processes else pid
+
+    this = launched(os.getpid())
+    here = {launched(int(pid)) for pid in re.findall(r"-(\d+)-", " ".join(arrived))}
+    since = _started_at(this) - SAME_CLICK * 10**7
+    # The others have the same parent as this one, and run the same program
+    others = [pid for pid, about in processes.items() if about == processes.get(this) and pid not in here]
+    return any(_started_at(pid) > since for pid in others)
+
+
+def _processes() -> dict[int, tuple[int, str]]:
+    """Every running process, by its id: the id of its parent, and the file name of its program"""
+    processes = {}
+    entry = _ProcessEntry(dwSize=ctypes.sizeof(_ProcessEntry))
+    snapshot = _kernel32.CreateToolhelp32Snapshot(_TH32CS_SNAPPROCESS, 0)
+    more = _kernel32.Process32FirstW(snapshot, ctypes.byref(entry))
+    while more:
+        processes[entry.th32ProcessID] = (entry.th32ParentProcessID, entry.szExeFile)
+        more = _kernel32.Process32NextW(snapshot, ctypes.byref(entry))
+
+    _kernel32.CloseHandle(snapshot)
+    return processes
+
+
 def _waiting(name: str) -> bool:
     """Whether the process that dropped a spool file is still running, and so still waiting on it"""
     try:
@@ -207,6 +283,18 @@ def _waiting(name: str) -> bool:
         code = wintypes.DWORD()
         running = _kernel32.GetExitCodeProcess(handle, ctypes.byref(code)) and code.value == _STILL_ACTIVE
         return bool(running) and str(_started(handle)) == started
+    finally:
+        _kernel32.CloseHandle(handle)
+
+
+def _started_at(pid: int) -> int:
+    """When the process with an id started, as a FILETIME, or 0 if it's gone"""
+    handle = _kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)  # ruff: ignore[boolean-positional-value-in-call] - Win32's BOOL
+    if not handle:
+        return 0
+
+    try:
+        return _started(handle)
     finally:
         _kernel32.CloseHandle(handle)
 
