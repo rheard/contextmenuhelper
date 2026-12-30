@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import io
 import json
-import subprocess
 import sys
 
 from pathlib import Path
@@ -109,47 +108,6 @@ def test_relative_paths_are_made_absolute(tmp_path, recorder, monkeypatch):
     monkeypatch.chdir(tmp_path)
     assert main(["run", "recorder.record", "a"]) == 0
     assert runs(recorder) == [[str(tmp_path / "a")]]
-
-
-@pytest.mark.parametrize(
-    "argv",
-    [
-        ["run", "--collect", "recorder.record", r"C:\a"],
-        ["run", "recorder.record", r"C:\a", r"C:\b"],
-        ["run", "--background", "recorder.background", "C:\\a\\."],
-    ],
-)
-def test_the_menus_command_lines_skip_argparse(argv, monkeypatch):
-    """They're read just as argparse would read them, without the time it takes to build its parser"""
-    parser = cli._parser()
-    calls = []
-    monkeypatch.setattr(cli, "_run", lambda command, paths, **how: calls.append((command, paths, how)) or 0)
-    monkeypatch.setattr(cli, "_parser", None)  # So that building it would fail
-    assert main(argv) == 0
-
-    ((command, paths, how),) = calls
-    args = parser.parse_args(argv)
-    assert (command, paths) == (args.command, args.paths)
-    assert (how.get("collect", False), how.get("background", False)) == (args.collect, args.background)
-
-
-def test_other_command_lines_go_to_argparse(monkeypatch):
-    calls = []
-    monkeypatch.setattr(cli, "_run", lambda command, paths, **how: calls.append((command, paths, how)) or 0)
-    assert main(["run", "recorder.record", "--collect", r"C:\a"]) == 0
-    assert calls == [("recorder.record", [r"C:\a"], {"collect": True, "background": False})]
-    with pytest.raises(SystemExit):
-        main(["run", "--collect", "--background", "recorder.record", r"C:\a"])
-
-
-def test_a_run_from_the_menu_imports_no_more_than_it_needs():
-    code = (
-        "import sys\nfrom contextmenuhelper import cli\ncli._run = lambda *args, **kwargs: 0\n"
-        "cli.main(['run', '--collect', 'a.b', 'C:\\\\a'])\n"
-        "print(sorted({'argparse', 'dataclasses', 'logging', 'importlib.metadata'} & set(sys.modules)))"
-    )
-    result = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, timeout=60, check=True)
-    assert result.stdout.strip() == "[]"
 
 
 def test_a_backgrounds_folder_comes_back_without_its_dot(tmp_path, recorder):

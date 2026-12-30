@@ -3,25 +3,21 @@ Telling the user about problems, and keeping a log.
 
 The menu runs commands under pythonw, which has no console, so a problem is shown in a message box, and the log goes to
     %LOCALAPPDATA%\contextmenuhelper\contextmenuhelper.log. Logging only starts in a process with something to log,
-    since most of the processes Explorer starts for a selection only hand their path over, and should start quickly.
+    since most of the processes Explorer starts for a selection only hand their path over.
 """
-
-# ruff: file-ignore[import-outside-top-level] - logging is imported only by the processes that log
 
 from __future__ import annotations
 
 import contextlib
 import ctypes
 import functools
+import logging
 import os
 import sys
 
 from ctypes import wintypes
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
-from typing import TYPE_CHECKING
-
-if TYPE_CHECKING:
-    import logging
 
 APP = "contextmenuhelper"
 
@@ -50,18 +46,12 @@ def log_file() -> Path:
 
 def logger(name: str) -> logging.Logger:
     """A logger that writes to the log file, which this starts the first time it's called"""
-    import logging
-
     _start_logging()
     return logging.getLogger(name)
 
 
 @functools.cache
 def _start_logging() -> None:
-    import logging
-
-    from logging.handlers import RotatingFileHandler
-
     path = log_file()
     try:
         path.parent.mkdir(parents=True, exist_ok=True)

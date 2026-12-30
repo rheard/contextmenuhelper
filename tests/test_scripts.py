@@ -128,7 +128,7 @@ def test_status_says_where_a_script_is(script, capsys):
 
 
 def test_a_click_runs_a_script(script, tmp_path):
-    """In a process of its own, started the way the menu starts it"""
+    """In a process of its own, with the menu's command line, so under pythonw, which has no stdout or stderr"""
     script("note", """
         from contextmenuhelper import Command
 
@@ -140,6 +140,6 @@ def test_a_click_runs_a_script(script, tmp_path):
 
         menu = Note
     """)
-    command = [sys.executable, *menu.FLAGS, "-m", "contextmenuhelper", "run", "note.note", str(tmp_path)]
-    subprocess.run(command, check=True, timeout=60)
+    command = menu.command_line("note.note", Target.FOLDERS, collect=True).replace("%1", str(tmp_path))
+    subprocess.run(command, check=True, timeout=30)
     assert (tmp_path / "note.txt").read_text() == "contextmenuhelper.scripts.note"

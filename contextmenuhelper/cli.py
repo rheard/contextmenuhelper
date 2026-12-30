@@ -7,27 +7,29 @@ The contextmenuhelper command.
     contextmenuhelper preview PATH    show the menu as Explorer builds it for PATH
     contextmenuhelper scripts         open the folder for scripts of your own
     contextmenuhelper run ...         run a command on some paths, which is what clicking it in the menu does
-
-`run` is on the menu's path, and Explorer starts one for every selected item, most of which only hand their path over
-    to another and exit, so this module imports only what each action needs, as it needs it.
 """
-
-# ruff: file-ignore[import-outside-top-level] - the imports inside functions are deliberate, as above
 
 from __future__ import annotations
 
+import argparse
 import io
+import logging
 import os
+import subprocess
 import sys
 
+from importlib.metadata import version
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from contextmenuhelper.api import Target
+from contextmenuhelper import menu, registry, report
+from contextmenuhelper.api import CommandError, Target
+from contextmenuhelper.collector import gather
+from contextmenuhelper.fileops import unusable_name
+from contextmenuhelper.plugins import PluginError, discover, find, scripts_folder
+from contextmenuhelper.preview import context_menu, render
 
 if TYPE_CHECKING:
-    import argparse
-
     from collections.abc import Iterable
 
     from contextmenuhelper.api import Command
@@ -51,17 +53,6 @@ def main(argv: list[str] | None = None) -> int:
     Returns:
         The exit code.
     """
-    argv = sys.argv[1:] if argv is None else argv
-    match argv:
-        # The command lines the menu runs, without argparse, since Explorer starts one for every selected item: building
-        #   argparse's parser would slow each one down (on Python 3.14, it imports dataclasses, inspect and shutil)
-        case ["run", "--collect", command, *paths] if _plain(command, *paths):
-            return _run(command, paths, collect=True)
-        case ["run", "--background", command, path] if _plain(command, path):
-            return _run(command, [path], background=True)
-        case ["run", command, *paths] if _plain(command, *paths):
-            return _run(command, paths)
-
     args = _parser().parse_args(argv)
     if isinstance(sys.stdout, io.TextIOWrapper):
         # A redirected or piped stdout is in a code page with no room for some of what a menu can hold, like "→", and
@@ -71,14 +62,7 @@ def main(argv: list[str] | None = None) -> int:
     return args.handler(args)
 
 
-def _plain(*args: str) -> bool:
-    """Whether a run's arguments are a command and its paths, with nothing in them argparse would take for an option"""
-    return len(args) > 1 and not any(arg.startswith("-") for arg in args)
-
-
 def _parser() -> argparse.ArgumentParser:
-    import argparse
-
     parser = argparse.ArgumentParser(
         prog="contextmenuhelper",
         description='A "Python" submenu in the Windows Explorer context menu, filled by plugins.',
@@ -120,9 +104,6 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def _register(_args: argparse.Namespace) -> int:
-    from contextmenuhelper import menu, registry
-    from contextmenuhelper.plugins import discover
-
     _log_to_terminal()
     menus = menu.layout(discover())
     if not menus:
@@ -151,8 +132,6 @@ def _register(_args: argparse.Namespace) -> int:
 
 
 def _unregister(_args: argparse.Namespace) -> int:
-    from contextmenuhelper import menu, registry
-
     if registry.unregister():
         print(f'Took the "{menu.TITLE}" menu out of Explorer.')
     else:
@@ -162,11 +141,6 @@ def _unregister(_args: argparse.Namespace) -> int:
 
 
 def _status(_args: argparse.Namespace) -> int:
-    from importlib.metadata import version
-
-    from contextmenuhelper import menu, registry, report
-    from contextmenuhelper.plugins import discover
-
     _log_to_terminal()
     print(f"contextmenuhelper {version('contextmenuhelper')}, installed in {sys.prefix}")
 
@@ -203,9 +177,6 @@ def _status(_args: argparse.Namespace) -> int:
 
 
 def _preview(args: argparse.Namespace) -> int:
-    from contextmenuhelper import menu
-    from contextmenuhelper.preview import context_menu, render
-
     paths = [Path(path) for path in args.paths]
     missing = [str(path) for path in paths if not path.exists()]
     if missing:
@@ -229,8 +200,6 @@ def _preview(args: argparse.Namespace) -> int:
 
 
 def _scripts(_args: argparse.Namespace) -> int:
-    from contextmenuhelper.plugins import scripts_folder
-
     folder = scripts_folder()
     folder.mkdir(parents=True, exist_ok=True)
     print(f"Scripts of your own go in {folder}.")
@@ -241,8 +210,6 @@ def _scripts(_args: argparse.Namespace) -> int:
 
 def _run(command_id: str, paths: list[str], *, collect: bool = False, background: bool = False) -> int:
     """Run a command, as the menu does. Returns the exit code"""
-    from contextmenuhelper import report
-
     report.dpi_aware()
     # Made absolute by normpath(), which keeps every name as it is, unlike abspath(): that drops a dot or a space from
     #   the end of each name, as Windows does, which would make Data.\Foo into Data\Foo, a different folder. (And not
@@ -253,8 +220,6 @@ def _run(command_id: str, paths: list[str], *, collect: bool = False, background
             # Uncollected, each selected item gets a run of its own, so an item the command isn't for is no news: the
             #   items it is for are in runs of their own. A background's run has the whole of it, though
             return _run_batch(command_id, paths, background=background, whole=background)
-
-        from contextmenuhelper.collector import gather
 
         return gather(command_id, paths, lambda batch: _run_batch(command_id, batch)) or 0
     except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - logged with its traceback, below
@@ -277,11 +242,6 @@ def _run_batch(command_id: str, paths: list[str], *, background: bool = False, w
     Returns:
         The exit code.
     """
-    from contextmenuhelper import report
-    from contextmenuhelper.api import CommandError
-    from contextmenuhelper.fileops import unusable_name
-    from contextmenuhelper.plugins import PluginError, find
-
     log = report.logger(__name__)
     log.info("Running %s on %d path(s): %s", command_id, len(paths), paths)
     try:
@@ -382,10 +342,6 @@ def _try_out(menus: dict[Target, Branch]) -> list[str]:
         What went wrong, if anything: a Python that isn't there, or that can't import contextmenuhelper, load a plugin,
             or find a command.
     """
-    import subprocess
-
-    from contextmenuhelper import menu
-
     commands = sorted({entry.id for entry in menu.entries(menus.values())})
     code = "import sys\nfrom contextmenuhelper.plugins import find\nfor command in sys.argv[1:]:\n    find(command)"
     problems = []
@@ -410,8 +366,6 @@ def _try_out(menus: dict[Target, Branch]) -> list[str]:
 
 
 def _print_menus(menus: dict[Target, Branch]) -> None:
-    from contextmenuhelper import registry
-
     if not menus:
         print("  isn't registered")
         return
@@ -430,15 +384,11 @@ def _print_menus(menus: dict[Target, Branch]) -> None:
 
 def _pythons(menus: dict[Target, Branch]) -> list[Path]:
     """The Pythons a menu's commands run"""
-    from contextmenuhelper import menu
-
     return sorted({menu.interpreter_of(entry.command) for entry in menu.entries(menus.values())})
 
 
 def _print_nodes(nodes: tuple[Node, ...], indent: str, left_out: dict[str, list[str]]) -> None:
     """Print some of a menu, marking the commands in left_out, as registry.left_out() gives them"""
-    from contextmenuhelper import menu
-
     for node in nodes:
         if node.separator_before:
             print(f"{indent}-----")
@@ -459,6 +409,4 @@ def _print_nodes(nodes: tuple[Node, ...], indent: str, left_out: dict[str, list[
 
 def _log_to_terminal() -> None:
     """Show warnings, like a plugin that won't load, on the terminal"""
-    import logging
-
     logging.basicConfig(level=logging.WARNING, format="%(message)s")
